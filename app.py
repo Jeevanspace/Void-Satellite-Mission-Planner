@@ -27,9 +27,22 @@ AUTHOR       = "Jeevan Kumar"
 AUTHOR_EMAIL = "astroflyerg1@gmail.com"
 AUTHOR_PHONE = "+91 80721 61639"
 
-GROQ_API_KEY      = os.environ.get("GROQ_API_KEY", "")
-GROQ_MODEL        = "llama-3.3-70b-versatile"
-GROQ_VISION_MODEL = "llama-3.2-90b-vision-preview"
+GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
+
+# Current Groq model IDs. The primary text model is selected for efficient
+# free-tier use; actual access and request limits depend on your Groq account.
+GROQ_MODEL = os.environ.get("GROQ_MODEL", "openai/gpt-oss-20b").strip()
+GROQ_VISION_MODEL = os.environ.get(
+    "GROQ_VISION_MODEL", "qwen/qwen3.8-27b"
+).strip()
+GROQ_MODEL_FALLBACKS = [
+    model for model in (
+        GROQ_MODEL,
+        "openai/gpt-oss-20b",
+        "qwen/qwen3.8-27b",
+    ) if model
+]
+GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
 
 # ── Currency conversion ───────────────────────────────────────────────────────
 USD_TO_INR = 83.5   # approximate; update periodically
@@ -54,18 +67,16 @@ def inr_short(usd: float) -> str:
     else:
         return f"₹{r:,.0f}"
 
-# ── Sentinel Hub credentials (sentinel-hub.com account) ──────────────────────
-# These are Sentinel Hub credentials — auth goes to services.sentinel-hub.com
-# Collection names for Sentinel Hub: S2L2A, S2L1C  (NOT sentinel-2-l2a)
-_DEFAULT_SH_CLIENT_ID     = "sh-868759c7-741b-4e9c-987d-c793158ec339"
-_DEFAULT_SH_CLIENT_SECRET = "uSL6axzikjpKnG6RuUIfDGt6m4AJTPcuwDRlB1tQCLBMxolMGaBGWYaTkePezE53PTpoXrzbEkNAoTatDc12mT"
-
-SH_CLIENT_ID     = (os.environ.get("SH_CLIENT_ID")
-                    or os.environ.get("SENTINEL_CLIENT_ID")
-                    or _DEFAULT_SH_CLIENT_ID)
-SH_CLIENT_SECRET = (os.environ.get("SH_CLIENT_SECRET")
-                    or os.environ.get("SENTINEL_CLIENT_SECRET")
-                    or _DEFAULT_SH_CLIENT_SECRET)
+# ── Sentinel Hub credentials ─────────────────────────────────────────────────
+# Never hard-code OAuth credentials in source code. Configure these in .env.
+SH_CLIENT_ID = (
+    os.environ.get("SH_CLIENT_ID", "").strip()
+    or os.environ.get("SENTINEL_CLIENT_ID", "").strip()
+)
+SH_CLIENT_SECRET = (
+    os.environ.get("SH_CLIENT_SECRET", "").strip()
+    or os.environ.get("SENTINEL_CLIENT_SECRET", "").strip()
+)
 
 # Sentinel Hub (services.sentinel-hub.com) — PRIMARY for sh.com accounts
 SH_TOKEN_URL     = "https://services.sentinel-hub.com/auth/realms/main/protocol/openid-connect/token"
@@ -227,13 +238,20 @@ def init_db():
             log.info("Recreated chat_logs with correct schema")
     except Exception as e:
         log.warning(f"chat_logs recreate: {e}")
-    # ── Seed default users ───────────────────────────────────────────────
-    for u, p, r in [("admin","VOIDadmin2026!","admin"),("analyst","VOIDanalyst2026!","analyst")]:
-        h = hashlib.sha256((u+p).encode()).hexdigest()
+    # ── Optional first-run administrator ─────────────────────────────────
+    # Set VOID_ADMIN_USERNAME and VOID_ADMIN_PASSWORD in .env before the
+    # first launch. No public/default password is embedded in this source.
+    seed_user = os.environ.get("VOID_ADMIN_USERNAME", "").strip()
+    seed_password = os.environ.get("VOID_ADMIN_PASSWORD", "")
+    if seed_user and len(seed_password) >= 12:
+        h = hashlib.sha256((seed_user + seed_password).encode()).hexdigest()
         try:
-            db.execute("INSERT OR IGNORE INTO users(username,password_hash,role) VALUES(?,?,?)",(u,h,r))
-        except Exception:
-            pass
+            db.execute(
+                "INSERT OR IGNORE INTO users(username,password_hash,role) VALUES(?,?,?)",
+                (seed_user, h, "admin")
+            )
+        except Exception as seed_error:
+            log.warning(f"Initial admin seed skipped: {seed_error}")
     db.commit()
     db.close()
 
@@ -1826,7 +1844,7 @@ AGRICULTURE: [3 crop/supply chain impact indicators]
 [3 specific observable indicators that would require immediate escalation to CRITICAL status]"""
 
     try:
-        r = requests.post("https://api.groq.com/openai/v1/chat/completions",
+        r = requests.post(GROQ_CHAT_URL,
             headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
             json={"model": GROQ_MODEL, "messages": [{"role":"user","content":prompt}], "max_tokens":1500},
             timeout=30)
@@ -1905,7 +1923,7 @@ AUTONOMOUS MISSION PLAN
    Reason: [one clear sentence]"""
 
     try:
-        r = requests.post("https://api.groq.com/openai/v1/chat/completions",
+        r = requests.post(GROQ_CHAT_URL,
             headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
             json={"model": GROQ_MODEL, "messages": [{"role":"user","content":prompt}], "max_tokens":1200},
             timeout=30)
@@ -2230,7 +2248,7 @@ def ai_pixel_analysis(img_bytes, e_type, e_name, lat, lon, band_label, region_fo
         "Be precise and quantitative. Reference actual pixel colours you observe."
     )
     try:
-        r = requests.post("https://api.groq.com/openai/v1/chat/completions",
+        r = requests.post(GROQ_CHAT_URL,
             headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
             json={"model": GROQ_VISION_MODEL, "messages": [{"role": "user", "content": [
                 {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}},
@@ -2240,7 +2258,7 @@ def ai_pixel_analysis(img_bytes, e_type, e_name, lat, lon, band_label, region_fo
         if r.status_code == 200:
             return r.json()["choices"][0]["message"]["content"]
         # Fallback: text-only analysis
-        r2 = requests.post("https://api.groq.com/openai/v1/chat/completions",
+        r2 = requests.post(GROQ_CHAT_URL,
             headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
             json={"model": GROQ_MODEL, "messages": [{"role": "user", "content": (
                 f"Perform detailed pixel-level spectral analysis for a Sentinel-2 {band_label} image "
@@ -2285,7 +2303,7 @@ def ai_image_chat(img_bytes, question, history, ev, sat, band_label):
             {"type": "text", "text": question}
         ]})
         try:
-            r = requests.post("https://api.groq.com/openai/v1/chat/completions",
+            r = requests.post(GROQ_CHAT_URL,
                 headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
                 json={"model": GROQ_VISION_MODEL, "messages": vision_msgs, "max_tokens": 800},
                 timeout=45)
@@ -2297,7 +2315,7 @@ def ai_image_chat(img_bytes, question, history, ev, sat, band_label):
     # Fallback: text-only with image context description
     messages.append({"role": "user", "content": question})
     try:
-        r = requests.post("https://api.groq.com/openai/v1/chat/completions",
+        r = requests.post(GROQ_CHAT_URL,
             headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
             json={"model": GROQ_MODEL, "messages": messages, "max_tokens": 700},
             timeout=30)
@@ -2358,7 +2376,7 @@ def ai_pixel_grid_analysis(img_bytes, ev, band_label):
         "Be quantitative. Use exact pixel colour names. Give km² estimates."
     )
     try:
-        r = requests.post("https://api.groq.com/openai/v1/chat/completions",
+        r = requests.post(GROQ_CHAT_URL,
             headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
             json={"model": GROQ_VISION_MODEL, "messages": [{"role": "user", "content": [
                 {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}},
@@ -2368,7 +2386,7 @@ def ai_pixel_grid_analysis(img_bytes, ev, band_label):
         if r.status_code == 200:
             return r.json()["choices"][0]["message"]["content"]
         # text fallback
-        r2 = requests.post("https://api.groq.com/openai/v1/chat/completions",
+        r2 = requests.post(GROQ_CHAT_URL,
             headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
             json={"model": GROQ_MODEL, "messages": [{"role": "user", "content": (
                 f"Detailed pixel-level analysis of Sentinel-2 {band_label} image: "
@@ -2419,7 +2437,7 @@ Market: [one specific risk]
 
 VERDICT: [GO / CAUTION / PASS] — [one sentence with confidence %]"""
     try:
-        r = requests.post("https://api.groq.com/openai/v1/chat/completions",
+        r = requests.post(GROQ_CHAT_URL,
             headers={"Authorization":f"Bearer {GROQ_API_KEY}","Content-Type":"application/json"},
             json={"model":GROQ_MODEL,"messages":[{"role":"user","content":prompt}],"max_tokens":600},
             timeout=30)
@@ -2442,7 +2460,7 @@ Be concise, technical, and actionable. Reference real satellite capabilities whe
         msgs.append({"role":h["role"],"content":h["content"]})
     msgs.append({"role":"user","content":prompt_text})
     try:
-        r = requests.post("https://api.groq.com/openai/v1/chat/completions",
+        r = requests.post(GROQ_CHAT_URL,
             headers={"Authorization":f"Bearer {GROQ_API_KEY}","Content-Type":"application/json"},
             json={"model":GROQ_MODEL,"messages":msgs,"max_tokens":800},
             timeout=30)
@@ -3259,8 +3277,10 @@ def render_login():
             else:
                 st.error("Invalid credentials.")
         st.markdown("""<div class="info-panel" style="margin-top:1rem;text-align:center">
-        Default: <strong>admin / VOIDadmin2026!</strong><br>
-        Change password in Setup tab after first login</div>""", unsafe_allow_html=True)
+        First launch: set <strong>VOID_ADMIN_USERNAME</strong> and
+        <strong>VOID_ADMIN_PASSWORD</strong> in your .env file, then restart.<br>
+        Existing database users can continue to sign in with their existing credentials.
+        </div>""", unsafe_allow_html=True)
 
 if not st.session_state.get("auth_token"):
     render_login()
@@ -4560,7 +4580,7 @@ Cloud cover best window: {cloud_data.get('best_pass',{}).get('cloud_pct','?') if
 Humanitarian priority: {impact.get('humanitarian_priority','N/A') if impact else 'N/A'}/10
 
 Provide GO/NO-GO decision with: satellite assessment, imaging viability (cloud/pass), commercial case, risk factors, recommended action."""
-                r = requests.post("https://api.groq.com/openai/v1/chat/completions",
+                r = requests.post(GROQ_CHAT_URL,
                     headers={"Authorization":f"Bearer {GROQ_API_KEY}","Content-Type":"application/json"},
                     json={"model":GROQ_MODEL,"messages":[{"role":"user","content":decision_prompt}],"max_tokens":600},timeout=30)
                 if r.status_code == 200:
@@ -4799,13 +4819,9 @@ with tabs[12]:
 
                 # Model cascade: if one model is rate-limited, try the next.
                 # Each model has its own quota pool on Groq — switching is instant.
-                _MODELS = [
-                    "llama-3.3-70b-versatile",   # best quality
-                    "llama3-70b-8192",            # alias — different quota
-                    "mixtral-8x7b-32768",         # different provider quota
-                    "llama-3.1-8b-instant",       # fastest, very high rate limit
-                    "gemma2-9b-it",               # Google model on Groq infra
-                ]
+                # Current model IDs only. Try the primary low-cost model first,
+                # then the supported multimodal model if the account permits it.
+                _MODELS = list(dict.fromkeys(GROQ_MODEL_FALLBACKS))
                 _reply = None
 
                 for _mi, _model in enumerate(_MODELS):
@@ -4813,7 +4829,7 @@ with tabs[12]:
                     for _attempt in range(1, 3):   # 2 attempts per model
                         try:
                             _r = requests.post(
-                                "https://api.groq.com/openai/v1/chat/completions",
+                                GROQ_CHAT_URL,
                                 headers={
                                     "Authorization": "Bearer " + GROQ_API_KEY,
                                     "Content-Type":  "application/json"
@@ -4848,8 +4864,14 @@ with tabs[12]:
                                 )
                                 break
 
-                            elif _r.status_code == 400:
-                                break   # model not available on this account, try next
+                            elif _r.status_code in (400, 403, 404):
+                                # Invalid request, account access restriction, or
+                                # retired/unavailable model: try the next model.
+                                log.warning(
+                                    "Groq model %s unavailable (HTTP %s): %s",
+                                    _model, _r.status_code, _r.text[:180]
+                                )
+                                break
 
                             else:
                                 _reply = (
@@ -4878,8 +4900,9 @@ with tabs[12]:
                     # Exhausted all models — this is very rare
                     _reply = (
                         "⚠️ Could not get a response after trying all available Groq models.\n\n"
-                        "Groq free tier has per-minute limits. "
-                        "Wait 60 seconds and ask again, or upgrade at console.groq.com."
+                        "Your API key may not have access to the configured models, or the "
+                        "free-tier rate limit may have been reached. Check the active models "
+                        "for your key at the Groq Models API and retry after the rate-limit window."
                     )
 
             _vh.append({"role": "assistant", "content": _reply})
@@ -4936,7 +4959,7 @@ with tabs[14]:
         status = "✓ Connected" if groq_ok else "✗ Not configured"
         st.markdown(f"""<div class="card"><div class="card-label">Groq AI</div>
         <div class="card-value" style="color:{'var(--green)' if groq_ok else 'var(--red)'}">{status}</div>
-        <div class="card-sub">console.groq.com → API Keys</div></div>""", unsafe_allow_html=True)
+        <div class="card-sub">Model: {GROQ_MODEL} · Vision: {GROQ_VISION_MODEL}<br>console.groq.com → API Keys</div></div>""", unsafe_allow_html=True)
     with s2:
         status = "✓ Connected" if sh_ok else "✗ Not configured"
         st.markdown(f"""<div class="card"><div class="card-label">Sentinel Hub</div>
@@ -4953,8 +4976,12 @@ with tabs[14]:
     st.markdown("""<div class="info-panel">
     <strong>.env file contents:</strong><br><br>
     <code>GROQ_API_KEY=gsk_your_key_here</code><br>
-    <code>SH_CLIENT_ID=sh-xxxx-xxxx-xxxx</code><br>
-    <code>SH_CLIENT_SECRET=your-secret</code><br><br>
+    <code>GROQ_MODEL=openai/gpt-oss-20b</code><br>
+    <code>GROQ_VISION_MODEL=qwen/qwen3.8-27b</code><br>
+    <code>SH_CLIENT_ID=your-sentinel-client-id</code><br>
+    <code>SH_CLIENT_SECRET=your-sentinel-client-secret</code><br>
+    <code>VOID_ADMIN_USERNAME=your-admin-username</code><br>
+    <code>VOID_ADMIN_PASSWORD=use-a-unique-password-at-least-12-chars</code><br><br>
     Get Groq key: <a href="https://console.groq.com" target="_blank" style="color:var(--cyan)">console.groq.com</a><br>
     Get SH credentials: Register at <a href="https://dataspace.copernicus.eu" target="_blank" style="color:var(--cyan)">dataspace.copernicus.eu</a>,
     then login at <a href="https://apps.sentinel-hub.com/dashboard/#/account/settings" target="_blank" style="color:var(--cyan)">apps.sentinel-hub.com</a>
